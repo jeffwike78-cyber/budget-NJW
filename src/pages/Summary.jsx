@@ -4,6 +4,7 @@ import { netSpentByCategory, spendingCategoryIds } from '../lib/spending';
 import { monthlyIncomeTotal, computeCategoryBudgets, effectiveBudgetsForMonth } from '../lib/budgetMath';
 import { findSplitDoubleCounts, findDuplicateCharges, findUncategorized } from '../lib/audit';
 import { reconcileIncome } from '../lib/incomeReview';
+import { printView } from '../lib/printView';
 import BarChart from '../components/BarChart';
 import TxList from '../components/TxList';
 import Analysis from './Analysis';
@@ -154,7 +155,7 @@ export default function Summary({
             </label>
           )}
           {mode !== 'insights' && (
-            <button type="button" className="secondary-btn" onClick={() => window.print()}>🖨 Print / Save PDF</button>
+            <button type="button" className="secondary-btn" onClick={() => printView({ title: pageTitle })}>🖨 Print / Save PDF</button>
           )}
         </div>
       </section>

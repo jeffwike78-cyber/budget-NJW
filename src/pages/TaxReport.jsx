@@ -3,6 +3,7 @@ import { todayStr } from '../lib/storage';
 import { getReceiptUrl } from '../lib/receiptsClient';
 import { scanCharity } from '../lib/charityScan';
 import { TAX_CATEGORIES, DEFAULT_TAX_LABELS, taxLabel, TAX_NONE, effectiveTaxCategory, categoryTaxDefaults } from '../lib/tax';
+import { printView } from '../lib/printView';
 
 function money(n) {
   return `$${Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -121,7 +122,7 @@ export default function TaxReport({ budgetState, setBudgetState, transactions, a
           <button type="button" className="secondary-btn" onClick={exportCsv}>
             Export CSV
           </button>
-          <button type="button" className="primary-btn" onClick={() => window.print()}>
+          <button type="button" className="primary-btn" onClick={() => printView({ title: 'Tax Report' })}>
             Print / Save PDF
           </button>
         </div>
