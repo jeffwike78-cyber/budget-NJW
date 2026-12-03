@@ -15,6 +15,7 @@ import {
 } from '../lib/budgetMath';
 import TxList from '../components/TxList';
 import { DEDUCTIBLE_DEFAULT_KEYS, DEFAULT_TAX_LABELS } from '../lib/tax';
+import { printView } from '../lib/printView';
 
 function monthKey(dateStr = todayStr()) {
   return dateStr.slice(0, 7);
@@ -177,7 +178,7 @@ export default function Budget({ budgetState, setBudgetState, transactions, reca
     <>
       <div className="page-title-row no-print">
         <h1 className="page-title">Budget</h1>
-        <button type="button" className="secondary-btn" onClick={() => window.print()}>
+        <button type="button" className="secondary-btn" onClick={() => printView({ title: 'Budget' })}>
           🖨 Print Budget
         </button>
       </div>
