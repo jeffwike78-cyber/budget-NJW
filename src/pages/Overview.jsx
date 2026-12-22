@@ -2,12 +2,12 @@ import { useState } from 'react';
 import BarChart from '../components/BarChart';
 import { todayStr, todayLabel } from '../lib/storage';
 import { isPayrollDeposit } from '../lib/income';
-import { netSpentByCategory, spendingCategoryIds } from '../lib/spending';
+import { netSpentByCategory, spendingCategoryIds, countsAsIncome, incomeBreakdown } from '../lib/spending';
 import { monthlyIncomeTotal, computeCategoryBudgets, effectiveBudgetsForMonth, signedBalance, envelopeBalances, adjustmentMaps, cashReconciliation, isCarryover } from '../lib/budgetMath';
 import { computeNetWorth } from '../lib/netWorth';
 import { ageOfMoney, ageOfMoneyAdvice, ageOfMoneyStatus } from '../lib/ageOfMoney';
 import { projectCashflow, incomeEvents } from '../lib/cashflow';
-import { creditCardStatus, formatDueDate, recentCardPaymentAmount, cardBalanceTrend } from '../lib/creditCard';
+import { creditCardStatus, formatDueDate, recentCardPaymentAmount, cardBalanceTrend, estimateNextCardPayment } from '../lib/creditCard';
 
 function shortDate(str) {
   return new Date(str + 'T00:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
@@ -84,12 +84,12 @@ export default function Overview({ budgetState, transactions, onQuickScan, setVi
   const overBudgetTotal = overBudget.reduce((s, x) => s + x.over, 0);
 
   // Expected (budgeted) income vs. what's actually landed this month. Actual =
-  // this month's deposits (amount < 0) that aren't excluded (transfers/card
-  // payments are auto-excluded, so they don't count as income).
+  // this month's deposits that count as income (see countsAsIncome: not
+  // ignored, business, IOUs, envelope refunds, or card payoffs), split into
+  // what was earned vs. moved in from your own savings.
   const expectedIncome = income;
-  const actualIncome = monthTx
-    .filter((t) => Number(t.amount) < 0 && !t.excluded && !creditIds.has(t.categoryId))
-    .reduce((s, t) => s + Math.abs(Number(t.amount)), 0);
+  const monthIncome = incomeBreakdown(monthTx, budgetState, creditIds);
+  const actualIncome = monthIncome.total;
   const incomeAhead = actualIncome - expectedIncome;
 
   // To-date pace: how much income you'd expect to have received BY TODAY, based
@@ -124,7 +124,9 @@ export default function Overview({ budgetState, transactions, onQuickScan, setVi
   function monthFinance(key) {
     const tx = transactions.filter((t) => monthKey(t.date) === key);
     const spending = Object.values(netSpentByCategory(tx, creditIds)).reduce((s, v) => s + v, 0);
-    const inc = tx.filter((t) => Number(t.amount) < 0 && !t.excluded && !creditIds.has(t.categoryId)).reduce((s, t) => s + Math.abs(Number(t.amount)), 0);
+    // Savings rate is measured on EARNED income — a draw from your own savings
+    // isn't money you kept.
+    const inc = incomeBreakdown(tx, budgetState, creditIds).earned;
     const rate = inc > 0 ? Math.round(((inc - spending) / inc) * 100) : null;
     return { income: inc, spending, rate };
   }
@@ -192,9 +194,31 @@ export default function Overview({ budgetState, transactions, onQuickScan, setVi
     .reduce((s, c) => s + Number(effectiveBudgets[c.id] || 0), 0);
   const recentPayment = cc?.accountId ? recentCardPaymentAmount(cc.accountId, transactions) : null;
   const cardPaymentAmount = recentPayment != null ? recentPayment : (cardMode ? monthlySpendTotal : 0);
-  const cardPayment = cc?.dueDay && cardPaymentAmount > 0
-    ? { dueDay: Number(cc.dueDay), amount: cardPaymentAmount, name: `Card payment: ${card.accountName || 'Credit card'}` }
+  // The NEXT payment pays the statement that already closed — estimate it from
+  // the card's current balance minus what posted since the close, instead of
+  // assuming it matches last month's payment.
+  const cardAccount = budgetState.accounts.find((a) => a.id === cc?.accountId);
+  const nextCardEstimate = cc?.accountId && cardAccount
+    ? estimateNextCardPayment({ accountId: cc.accountId, statementDay: cc.statementDay, balance: cardAccount.balance }, transactions)
     : null;
+  const cardPayment = cc?.dueDay && (cardPaymentAmount > 0 || nextCardEstimate?.amount > 0)
+    ? {
+        dueDay: Number(cc.dueDay),
+        amount: cardPaymentAmount,
+        firstAmount: nextCardEstimate?.amount ?? null,
+        name: `Card payment: ${card.accountName || 'Credit card'}`,
+      }
+    : null;
+  const nextCardAmount = cardPayment ? (cardPayment.firstAmount > 0 ? cardPayment.firstAmount : cardPayment.amount) : 0;
+
+  // Recent income deposits, so the forecast can skip paychecks that already
+  // landed (a check that arrived on the 18th isn't projected again on the 20th).
+  const recentCutoff = (() => {
+    const d = new Date(`${today}T00:00:00`);
+    d.setDate(d.getDate() - 60);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  })();
+  const recentDeposits = transactions.filter((t) => t.date >= recentCutoff && countsAsIncome(t, creditIds));
 
   // Is the card balance climbing or getting paid down? (last 90 days)
   const cardTrend = cc?.accountId ? cardBalanceTrend(cc.accountId, transactions, { days: 90 }) : null;
@@ -210,6 +234,7 @@ export default function Overview({ budgetState, transactions, onQuickScan, setVi
     cardPayment,
     cardMode,
     days: 30,
+    deposits: recentDeposits,
   });
   const cashflowShort = cashflow.low < 0;
 
@@ -466,10 +491,19 @@ export default function Overview({ budgetState, transactions, onQuickScan, setVi
               Uses each income source&apos;s pay date, each bill&apos;s due day, scheduled transfer days
               {cardPayment
                 ? cardMode
-                  ? `, and your credit-card autopay on the ${ordinal(cardPayment.dueDay)} (${usd(cardPayment.amount)}, from your last statement payment) — since everyday spending goes on the card, it leaves checking as that payment rather than a daily draw`
-                  : `, a steady daily draw for everyday spending, and your credit-card autopay on the ${ordinal(cardPayment.dueDay)} (${usd(cardPayment.amount)})`
+                  ? `, and your credit-card autopay on the ${ordinal(cardPayment.dueDay)} (${usd(nextCardAmount)}${nextCardEstimate?.basis === 'statement' ? ', estimated from the statement that closed — card balance minus charges since' : ', from your last payment'}) — since everyday spending goes on the card, it leaves checking as that payment rather than a daily draw`
+                  : `, a steady daily draw for everyday spending, and your credit-card autopay on the ${ordinal(cardPayment.dueDay)} (${usd(nextCardAmount)})`
                 : ', and a steady daily draw for everyday spending'}
               . Add due days, transfer days, and pay dates on the Budget page to make this complete.
+            </p>
+          )}
+          {cashflow.alreadyReceived.length > 0 && (
+            <p className="module-note">
+              Not counted again (already in checking):{' '}
+              {cashflow.alreadyReceived
+                .map((r) => `${r.name.split(/[:(]/)[0].trim()} ${usd(r.amount)} on ${shortDate(r.receivedOn)}`)
+                .join(' · ')}
+              .
             </p>
           )}
         </section>
@@ -493,10 +527,20 @@ export default function Overview({ budgetState, transactions, onQuickScan, setVi
               <span className="payoff-value good">{usd(actualIncome)}</span>
             </div>
             <div className="payoff-figure">
+              <span className="payoff-label">Earned</span>
+              <span className="payoff-value">{usd(monthIncome.earned)}</span>
+            </div>
+            <div className="payoff-figure">
               <span className="payoff-label">Budgeted (month)</span>
               <span className="payoff-value">{usd(expectedIncome)}</span>
             </div>
           </div>
+          {monthIncome.fromSavings > 0.5 && (
+            <p className="module-note">
+              Includes <strong>{usd(monthIncome.fromSavings)}</strong> moved in from your own savings — that&apos;s a
+              draw, not earned income, so it&apos;s left out of your savings rate.
+            </p>
+          )}
           <p className={`module-note ${incomePace >= 0 ? '' : 'form-error'}`}>
             <strong>To date:</strong>{' '}
             {incomePace >= 0

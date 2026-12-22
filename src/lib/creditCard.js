@@ -149,3 +149,49 @@ export function formatDueDate(d) {
   if (!d) return '';
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
+
+// The most recent statement-closing date on or before today, for a card whose
+// statement closes on `statementDay` (clamped to short months).
+export function lastStatementClose(statementDay, today = new Date()) {
+  const day = Number(statementDay);
+  if (!(day >= 1 && day <= 31)) return null;
+  const t0 = startOfDay(today);
+  for (let back = 0; back < 3; back++) {
+    const y = t0.getFullYear();
+    const m = t0.getMonth() - back;
+    const last = new Date(y, m + 1, 0).getDate();
+    const cand = new Date(y, m, Math.min(day, last));
+    if (cand <= t0) return cand;
+  }
+  return null;
+}
+
+// Estimate the NEXT card payment that will leave checking. The autopay pays the
+// statement balance, and the statement closed on the last statement day. So:
+//   statement ≈ current balance − everything that posted to the card since it closed
+// (new purchases add to the balance, refunds/credits reduce it). If that
+// statement has already been paid, the next payment covers the cycle still open,
+// so the current balance is the best floor. Returns { amount, basis, closedOn }
+// or null when the card isn't set up.
+export function estimateNextCardPayment({ accountId, statementDay, balance }, transactions = [], today = new Date()) {
+  if (!accountId || !statementDay || balance == null) return null;
+  const close = lastStatementClose(statementDay, today);
+  if (!close) return null;
+  const t0 = startOfDay(today);
+  let postedSince = 0;
+  let paidSinceClose = false;
+  for (const t of transactions) {
+    if (t.accountId !== accountId) continue;
+    const d = startOfDay(new Date(`${t.date}T00:00:00`));
+    if (Number.isNaN(d.getTime()) || d <= close || d > t0) continue;
+    const amt = Number(t.amount || 0);
+    if (amt < 0 && CARD_PAYMENT_RE.test(String(t.description || ''))) {
+      paidSinceClose = true;
+      continue; // a payment isn't part of the statement math
+    }
+    postedSince += amt; // purchases (+) and refunds (−) since the close
+  }
+  const bal = Number(balance || 0);
+  if (paidSinceClose) return { amount: Math.max(0, bal), basis: 'open-cycle', closedOn: close };
+  return { amount: Math.max(0, bal - postedSince), basis: 'statement', closedOn: close };
+}

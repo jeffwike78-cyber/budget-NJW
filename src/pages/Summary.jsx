@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { todayStr } from '../lib/storage';
-import { netSpentByCategory, spendingCategoryIds } from '../lib/spending';
+import { netSpentByCategory, spendingCategoryIds, countsAsIncome, incomeBreakdown } from '../lib/spending';
 import { monthlyIncomeTotal, computeCategoryBudgets, effectiveBudgetsForMonth } from '../lib/budgetMath';
 import { findSplitDoubleCounts, findDuplicateCharges, findUncategorized } from '../lib/audit';
 import { reconcileIncome } from '../lib/incomeReview';
@@ -42,12 +42,11 @@ function shortMonthLabel(m) {
   return new Date(`${m}-01T00:00:00`).toLocaleDateString(undefined, { month: 'short' });
 }
 
-// Money that actually landed as income this period: deposits (negative in this
-// app's convention) that aren't excluded transfers/card payments or business.
+// Money that actually landed as income this period — one shared rule
+// (countsAsIncome): deposits that aren't ignored, business, family IOUs,
+// envelope refunds, or credit-card payoffs.
 function incomeOf(txns, creditIds) {
-  return txns
-    .filter((t) => Number(t.amount) < 0 && !t.excluded && !t.business && !t.reimburseFrom && !(creditIds && creditIds.has(t.categoryId)))
-    .reduce((s, t) => s + Math.abs(Number(t.amount)), 0);
+  return txns.filter((t) => countsAsIncome(t, creditIds)).reduce((s, t) => s + Math.abs(Number(t.amount)), 0);
 }
 function expensesOf(txns, creditIds) {
   return Object.values(netSpentByCategory(txns, creditIds)).reduce((a, b) => a + b, 0);
@@ -297,6 +296,7 @@ export default function Summary({
   function MonthPnl() {
     const monthTx = transactions.filter((t) => (t.date || '').slice(0, 7) === selMonth);
     const income = incomeOf(monthTx, creditIds);
+    const fromSavings = incomeBreakdown(monthTx, budgetState, creditIds).fromSavings;
     const expenses = expensesOf(monthTx, creditIds);
     const net = income - expenses;
     // Surplus you've actively directed into envelopes this month — money moved
@@ -344,9 +344,7 @@ export default function Summary({
     const totalBudget = bvaRows.reduce((s, r) => s + r.budget, 0);
 
     // Per-source income reconciliation: did every budgeted paycheck land?
-    const incomeTx = monthTx.filter(
-      (t) => Number(t.amount) < 0 && !t.excluded && !t.business && !t.reimburseFrom && !creditIds.has(t.categoryId),
-    );
+    const incomeTx = monthTx.filter((t) => countsAsIncome(t, creditIds));
     // Deposits that don't count as income right now — flagged business or
     // ignored — so the reconciliation can flag a paycheck that got mis-tagged.
     // Descriptions the user has marked "not income" are left out so the prompt
@@ -420,6 +418,12 @@ export default function Summary({
               <span className={`pnl-value ${net >= 0 ? 'good' : 'bad'}`}>{net >= 0 ? usd(net) : `-${usd(-net)}`}</span>
             </div>
           </div>
+          {fromSavings > 0.5 && (
+            <p className="module-note">
+              Money in includes {usd(fromSavings)} moved from your own savings (a draw, not earned income) — earned
+              income was {usd(income - fromSavings)}.
+            </p>
+          )}
           {directedToEnvelopes > 0.5 && (
             <p className="pnl-reallocation">
               <span>Net {net >= 0 ? usd(net) : `-${usd(-net)}`}</span>
