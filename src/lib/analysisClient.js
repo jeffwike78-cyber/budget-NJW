@@ -1,4 +1,4 @@
-import { netSpentByCategory, spendingCategoryIds, isEnvelopeCredit } from './spending';
+import { netSpentByCategory, spendingCategoryIds, countsAsIncome } from './spending';
 import { monthlyIncomeTotal, computeCategoryBudgets, effectiveBudgetsForMonth } from './budgetMath';
 import { reconcileIncome } from './incomeReview';
 
@@ -13,7 +13,7 @@ function round(n) {
 // excluded — transfers/card payments are auto-excluded upstream).
 function actualIncomeForMonth(transactions, month, creditIds) {
   return transactions
-    .filter((t) => monthKey(t.date) === month && Number(t.amount) < 0 && !t.excluded && !isEnvelopeCredit(t, creditIds))
+    .filter((t) => monthKey(t.date) === month && countsAsIncome(t, creditIds))
     .reduce((s, t) => s + Math.abs(Number(t.amount)), 0);
 }
 
@@ -84,7 +84,7 @@ export function buildAnalysisData(budgetState, transactions, month, monthsBack =
   // paycheck actually landed, not just that the monthly total matched.
   const creditIds = spendingCategoryIds(budgetState);
   const incomeTx = transactions.filter(
-    (t) => monthKey(t.date) === month && Number(t.amount) < 0 && !t.excluded && !t.business && !isEnvelopeCredit(t, creditIds),
+    (t) => monthKey(t.date) === month && countsAsIncome(t, creditIds),
   );
   const recon = reconcileIncome(budgetState.incomeSources, incomeTx, month);
   const incomeSources = recon.perSource.map((s) => ({

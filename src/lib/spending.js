@@ -41,6 +41,91 @@ export function isEnvelopeCredit(t, spendingIds) {
   return !!set && set.has(t.categoryId);
 }
 
+// ---- Money moves: card payoffs and transfers between your own accounts ----
+// Plaid sync never auto-hides anything (only the user may Ignore), so a card
+// payoff or a savings transfer lands in Needs Review un-ignored. Until the user
+// ignores it, it must NOT count as spending (the card purchases it pays for are
+// already counted) or as earned income. These checks only apply to rows the
+// user hasn't filed (Needs Review / uncategorized) — anything the user put in
+// an envelope or income category is respected as-is.
+
+// Paying off a credit card, seen from either side: the checking-account debit
+// ("CHASE CREDIT CRD AUTOPAY", "Payment to Chase card ending in 8359") or the
+// credit on the card itself ("AUTOMATIC PAYMENT - THANK YOU", "Payment Thank
+// You-Mobile").
+const CARD_PAYOFF_RE = /credit\s*crd\s*(autopay|epay|payment)|automatic payment\s*-?\s*thank|payment thank you|payment to [a-z ]*card ending in \d{4}/i;
+
+// Moving money between your own bank accounts (checking ⇄ savings, overdraft
+// sweeps). Deliberately narrow — Venmo/Zelle/brokerage moves are left alone.
+const OWN_TRANSFER_RE = /online transfer (to|from) sav\b|odp transfer (to|from) savings|transfer (to|from) (sav|savings)\b/i;
+
+// Pulling money out of your own savings into checking (a savings draw). Not
+// earned income, even though it's a deposit.
+const FROM_SAVINGS_RE = /online transfer from sav\b|odp transfer from savings|transfer from (sav|savings)\b|american\s*express transfer|americanexpress transfer/i;
+
+function isUnfiled(t) {
+  return !t?.categoryId || t.categoryId === 'needs-review';
+}
+
+export function isCardPayoff(t) {
+  return CARD_PAYOFF_RE.test(String(t?.description || ''));
+}
+
+export function isOwnTransfer(t) {
+  return OWN_TRANSFER_RE.test(String(t?.description || ''));
+}
+
+// An unfiled card payoff or own-account transfer: ignored by totals even
+// before the user gets to it in Needs Review.
+export function isUnfiledMoneyMove(t) {
+  return !t?.excluded && isUnfiled(t) && (isCardPayoff(t) || isOwnTransfer(t));
+}
+
+// Income category ids the user named as savings draws (e.g. "Savings Draw").
+export function savingsDrawCategoryIds(budgetState) {
+  return new Set(
+    (budgetState?.incomeCategories || []).filter((c) => /saving/i.test(c?.name || '')).map((c) => c.id),
+  );
+}
+
+// Does this deposit count toward money received this month? Deposits only
+// (negative amounts), not ignored, not business, not a family IOU, not a
+// refund filed against a spending envelope, and not a card payoff.
+export function countsAsIncome(t, creditIds) {
+  if (!(Number(t?.amount) < 0) || t.excluded || t.business || t.reimburseFrom) return false;
+  if (creditIds && asSet(creditIds).has(t.categoryId)) return false;
+  if (isUnfiled(t) && isCardPayoff(t)) return false;
+  return true;
+}
+
+// A counted deposit that's really your own money coming back out of savings.
+export function isSavingsDraw(t, drawIds) {
+  if (drawIds && drawIds.has(t?.categoryId)) return true;
+  return FROM_SAVINGS_RE.test(String(t?.description || ''));
+}
+
+// Split a set of transactions' income into what was earned vs. what was moved
+// in from your own savings. `total` = earned + fromSavings.
+export function incomeBreakdown(transactions, budgetState, creditIds = spendingCategoryIds(budgetState)) {
+  const drawIds = savingsDrawCategoryIds(budgetState);
+  let earned = 0;
+  let fromSavings = 0;
+  const earnedRows = [];
+  const savingsRows = [];
+  for (const t of transactions || []) {
+    if (!countsAsIncome(t, creditIds)) continue;
+    const amt = Math.abs(Number(t.amount));
+    if (isSavingsDraw(t, drawIds)) {
+      fromSavings += amt;
+      savingsRows.push(t);
+    } else {
+      earned += amt;
+      earnedRows.push(t);
+    }
+  }
+  return { earned, fromSavings, total: earned + fromSavings, earnedRows, savingsRows };
+}
+
 // A transaction tied to a family member for reimbursement: a purchase someone
 // owes back, or a payback deposit from them. These are IOUs, not household
 // spending or income — they're tracked per person on the Family Reimbursement
@@ -63,6 +148,9 @@ export function netSpentByCategory(transactions, spendingIds = null) {
     // business tax bucket (tracked elsewhere), or a reimbursable IOU owed back
     // by a family member (tracked on the Family Reimbursement page).
     if (t.excluded || t.business || t.taxCategory === 'business-1' || t.taxCategory === 'business-2' || t.reimburseFrom) continue;
+    // An unfiled card payoff / own-account transfer isn't spending: the card
+    // purchases it pays for were already counted when they posted.
+    if (isUnfiledMoneyMove(t)) continue;
     const amount = Number(t.amount);
     if (amount > 0) {
       totals[t.categoryId] = (totals[t.categoryId] || 0) + amount;
