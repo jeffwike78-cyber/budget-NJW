@@ -3,6 +3,7 @@ import { todayStr } from '../lib/storage';
 import { monthsList, monthlyIncomeTotal, computeCategoryBudgets, effectiveBudgetsForMonth, envelopeBalances, adjustmentMaps, cashReconciliation } from '../lib/budgetMath';
 import { netSpentByCategory, spendingCategoryIds } from '../lib/spending';
 import { buildAnalysisData, generateAnalysis } from '../lib/analysisClient';
+import { printView } from '../lib/printView';
 
 const usd0 = (n) => `$${Number(n || 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
 
@@ -99,7 +100,7 @@ export default function Analysis({ budgetState, setBudgetState, transactions, em
             {busy ? 'Analyzing…' : report ? 'Regenerate' : 'Generate analysis'}
           </button>
           {report && (
-            <button type="button" className="secondary-btn" onClick={() => window.print()}>
+            <button type="button" className="secondary-btn" onClick={() => printView({ title: 'AI Analysis' })}>
               🖨 Print / Save PDF
             </button>
           )}
